@@ -57,6 +57,7 @@ add-aun-dose-chart.sql                 ← AUN posted dose chart (TD-3) as pool_
 update-aun-dosing.sql                  ← AUN changes from Tony: chlorine target 6 spa / 3 ice (nothing done under 10), sodium bisulphate for pH, no alkalinity or calcium dosing
 update-aun-volumes-ph.sql              ← AUN: spa 11,000 L / ice bath 2,900 L, pH target 7.4, sodium carbonate added, chart rebuilt for the new volumes
 update-aun-spa-10000.sql               ← AUN hot spa 10,000 L, its chart rebuilt to match
+setup-gcec-crowne-plaza.sql            ← GCEC Crowne Plaza Geelong indoor lap pool, monthly service checklist from agreement ACE-2026-GCEC-SA-001
 ```
 
 After running each migration, run `NOTIFY pgrst, 'reload schema';` in the SQL editor so PostgREST picks up the new tables/columns immediately instead of erroring on the next request.
