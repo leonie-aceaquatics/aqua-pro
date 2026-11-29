@@ -11,6 +11,10 @@
     {
       "path": "/api/cron/daily-water-summary",
       "schedule": "30 10 * * *"
+    },
+    {
+      "path": "/api/cron/missed-visit-reports",
+      "schedule": "0 10 * * *"
     }
   ]
 }

@@ -65,9 +65,48 @@ export async function sendSiteVisitReport(shiftId: string, { updated = false }: 
     .eq('id', shiftId).single()
   if (!shift || !shift.pool_id) return
 
-  const pool = shift.pools
   const tech = shift.staff ? `${shift.staff.first_name} ${shift.staff.last_name}` : 'Unknown'
   const day = dayOf(shift.actual_end ?? shift.actual_start ?? shift.scheduled_start)
+  await sendVisitReport({ pool: shift.pools, day, tech, shift, updated })
+}
+
+// End of day: techs pick their own sites and often never tap Finish shift (or never start one),
+// so nothing was sent. Any site with a water test on `day` and no finished shift gets its report
+// now, built the same way from everything logged there that day.
+export async function sendMissedVisitReports(day: string): Promise<string[]> {
+  const { start, end } = localDayRange(day)
+  const [{ data: tests }, { data: finished }, { data: open }] = await Promise.all([
+    supabaseAdmin.from('water_tests').select('pool_id, staff:tested_by(first_name, last_name)')
+      .gte('tested_at', start).lte('tested_at', end),
+    supabaseAdmin.from('shifts').select('pool_id').eq('status', 'completed')
+      .gte('actual_end', start).lte('actual_end', end),
+    supabaseAdmin.from('shifts').select('*, staff(first_name, last_name)').neq('status', 'completed')
+      .gte('actual_start', start).lte('actual_start', end),
+  ])
+  const reported = new Set((finished ?? []).map((s: any) => s.pool_id))
+  const techsByPool = new Map<string, Set<string>>()
+  for (const t of tests ?? []) {
+    if (!t.pool_id || reported.has(t.pool_id)) continue
+    const s: any = t.staff
+    const names = techsByPool.get(t.pool_id) ?? new Set<string>()
+    if (s) names.add(`${s.first_name} ${s.last_name}`.trim())
+    techsByPool.set(t.pool_id, names)
+  }
+  if (!techsByPool.size) return []
+
+  const { data: pools } = await supabaseAdmin.from('pools')
+    .select('id, name, pool_type, site_code').in('id', [...techsByPool.keys()])
+  const sent: string[] = []
+  for (const pool of pools ?? []) {
+    const shift = (open ?? []).find((s: any) => s.pool_id === pool.id) ?? null
+    const tech = [...(techsByPool.get(pool.id) ?? [])].join(', ') || 'Unknown'
+    try { await sendVisitReport({ pool, day, tech, shift, updated: false }); sent.push(pool.name) }
+    catch (e) { console.error(`Missed visit report for ${pool.name} failed:`, e) }
+  }
+  return sent
+}
+
+async function sendVisitReport({ pool, day, tech, shift, updated }: { pool: any; day: string; tech: string; shift: any | null; updated: boolean }) {
   const { start: dayStart, end: dayEnd } = localDayRange(day)
 
   // Task list for this site (same scope rule as the technician app) + today's ticks + photo counts
@@ -168,8 +207,8 @@ export async function sendSiteVisitReport(shiftId: string, { updated = false }: 
     </div>`
   }
 
-  const hours = shift.actual_start && shift.actual_end ? fmtDuration(shift.actual_start, shift.actual_end) : null
-  const timeBlock = box(`
+  const hours = shift?.actual_start && shift.actual_end ? fmtDuration(shift.actual_start, shift.actual_end) : null
+  const timeBlock = !shift ? box(`<strong style="color:#fdcb6e">No shift started in the app</strong> — sent automatically at the end of the day from what was logged here. No hours recorded.`, '#3d3415') : box(`
     <div style="display:flex;gap:24px;flex-wrap:wrap">
       <div><span style="color:#64748b;font-size:12px;display:block">Started</span><strong>${shift.actual_start ? fmtTime(shift.actual_start) : '—'}</strong></div>
       <div><span style="color:#64748b;font-size:12px;display:block">Finished</span><strong>${shift.actual_end ? fmtTime(shift.actual_end) : '—'}</strong></div>
@@ -263,7 +302,7 @@ export async function sendSiteVisitReport(shiftId: string, { updated = false }: 
   const html = emailBase(`
     <h2 style="margin:0 0 4px;color:#ffffff">Site visit — ${esc(pool.name)}</h2>
     <div style="color:#64748b;font-size:13px;margin-bottom:16px">${dateLabel} · ${esc(tech)}</div>
-    ${updated ? box(`<strong style="color:#fdcb6e">Updated report</strong> — ${esc(shift.staff?.first_name ?? 'The technician')} went back at ${fmtTime(new Date().toISOString())} and added to this visit. This replaces the earlier report.`, '#3d3415') : ''}
+    ${updated ? box(`<strong style="color:#fdcb6e">Updated report</strong> — ${esc(shift?.staff?.first_name ?? 'The technician')} went back at ${fmtTime(new Date().toISOString())} and added to this visit. This replaces the earlier report.`, '#3d3415') : ''}
     ${timeBlock}
     ${h('Site tasks')}${tasksBlock}
     ${cleaningBlock ? h('Before &amp; after') + cleaningBlock : ''}
@@ -281,5 +320,6 @@ export async function sendSiteVisitReport(shiftId: string, { updated = false }: 
 
   const alarm = (tests ?? []).some((t: any) => t.risk_level === 'red' || t.risk_level === 'orange')
     || (faults ?? []).length > 0
-  await sendEmail(RESULTS_EMAIL, `${alarm ? '⚠️ ' : ''}${updated ? 'UPDATED ' : ''}Site visit: ${pool.name} — ${tech} — ${done.length} tasks done${hours ? ` — ${hours}` : ''}`, html)
+  const unfinished = shift?.status !== 'completed' ? ' (not finished in app)' : ''
+  await sendEmail(RESULTS_EMAIL, `${alarm ? '⚠️ ' : ''}${updated ? 'UPDATED ' : ''}Site visit${unfinished}: ${pool.name} — ${tech} — ${done.length} tasks done${hours ? ` — ${hours}` : ''}`, html)
 }
